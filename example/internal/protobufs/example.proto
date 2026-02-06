@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package protobufs;
+
+option go_package = "github.com/kercylan98/vivid-proto/example/internal/protobufs";
+
+// Echo 回显消息
+message Echo {
+    string message = 1; // 消息
+}
