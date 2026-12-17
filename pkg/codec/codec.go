@@ -1,79 +1,98 @@
 package codec
 
 import (
+	"errors"
 	"fmt"
-	"sync"
+	"reflect"
 
 	"github.com/kercylan98/vivid"
-	"github.com/kercylan98/vivid-proto/pkg/internal/protobufs"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 var (
-	wrapperPool = sync.Pool{
-		New: func() interface{} {
-			return &protobufs.CodecMessageWrapper{}
-		},
-	}
+	ErrNotProtoMessage = errors.New("vivid-proto: message does not implement proto.Message")
+	ErrNilMessage      = errors.New("vivid-proto: message is nil")
+	ErrEmptyTypeName   = errors.New("vivid-proto: protobuf message has no full name")
 )
 
-func New() *Codec {
-	return &Codec{}
+// Codec 使用 protobuf 编码业务消息体，并在消息体中携带 Proto 完整类型名；Vivid 负责外层注册路由。
+// 类型名与消息载荷在 Codec 内按 Vivid Writer 的长度前缀格式依次写入。
+type Codec struct {
+	registry *protoregistry.Types
 }
 
-type Codec struct{}
+var _ vivid.Codec = (*Codec)(nil)
 
-func (c *Codec) Decode(message []byte) (vivid.Message, error) {
-	wrapper := wrapperPool.Get().(*protobufs.CodecMessageWrapper)
-	defer wrapperPool.Put(wrapper)
+// New 创建使用 protobuf 全局类型注册表的 Codec。
+func New() *Codec { return &Codec{registry: protoregistry.GlobalTypes} }
 
-	err := proto.Unmarshal(message, wrapper)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal wrapper: %w", err)
+// NewWithRegistry 创建使用独立类型注册表的 Codec。
+// 生成代码需在应用启动时注册到该 registry，且通信两端需使用相同的类型名。
+func NewWithRegistry(registry *protoregistry.Types) *Codec {
+	if registry == nil {
+		panic("vivid-proto: registry must not be nil")
 	}
-
-	messageType, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(wrapper.MessageType))
-	if err != nil {
-		return nil, fmt.Errorf("failed to find message type %s: %w", wrapper.MessageType, err)
-	}
-
-	protoMessage := messageType.New().Interface()
-	err = proto.Unmarshal(wrapper.MessageData, protoMessage)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal message: %w", err)
-	}
-
-	return protoMessage, nil
+	return &Codec{registry: registry}
 }
 
-func (c *Codec) Encode(message vivid.Message) ([]byte, error) {
+// Encode 将 Proto 消息的完整类型名与二进制载荷写入 Vivid 消息体。
+func (c *Codec) Encode(writer *vivid.Writer, message any) error {
+	if writer == nil {
+		return errors.New("vivid-proto: writer must not be nil")
+	}
+	if message == nil {
+		return ErrNilMessage
+	}
+	value := reflect.ValueOf(message)
+	if value.Kind() == reflect.Ptr && value.IsNil() {
+		return ErrNilMessage
+	}
+
 	protoMessage, ok := message.(proto.Message)
 	if !ok {
-		return nil, fmt.Errorf("message is not a proto.Message")
+		return ErrNotProtoMessage
+	}
+	fullName := protoMessage.ProtoReflect().Descriptor().FullName()
+	if fullName == "" {
+		return ErrEmptyTypeName
 	}
 
-	messageType := proto.MessageName(protoMessage)
-	if messageType == "" {
-		return nil, fmt.Errorf("message type is empty")
-	}
-
-	messageData, err := proto.Marshal(protoMessage)
+	payload, err := proto.Marshal(protoMessage)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal message: %w", err)
+		return fmt.Errorf("vivid-proto: marshal %s: %w", fullName, err)
+	}
+	writer.WriteString(string(fullName)).WriteBytes(payload)
+	return writer.Err()
+}
+
+// Decode 从 Vivid 消息体读取类型名和 Proto 载荷，并通过 Codec 的注册表构造消息。
+func (c *Codec) Decode(reader *vivid.Reader) (any, error) {
+	if reader == nil {
+		return nil, errors.New("vivid-proto: reader must not be nil")
 	}
 
-	wrapper := wrapperPool.Get().(*protobufs.CodecMessageWrapper)
-	defer wrapperPool.Put(wrapper)
+	var name string
+	if err := reader.ReadString(&name); err != nil {
+		return nil, fmt.Errorf("vivid-proto: read message type: %w", err)
+	}
+	if name == "" {
+		return nil, ErrEmptyTypeName
+	}
 
-	wrapper.MessageType = string(messageType)
-	wrapper.MessageData = messageData
+	var payload []byte
+	if err := reader.ReadBytes(&payload); err != nil {
+		return nil, fmt.Errorf("vivid-proto: read %s payload: %w", name, err)
+	}
 
-	messageData, err = proto.Marshal(wrapper)
+	messageType, err := c.registry.FindMessageByName(protoreflect.FullName(name))
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal wrapper: %w", err)
+		return nil, fmt.Errorf("vivid-proto: resolve message type %q: %w", name, err)
 	}
-
-	return messageData, nil
+	message := messageType.New().Interface()
+	if err := (proto.UnmarshalOptions{Resolver: c.registry}).Unmarshal(payload, message); err != nil {
+		return nil, fmt.Errorf("vivid-proto: unmarshal %s: %w", name, err)
+	}
+	return message, nil
 }

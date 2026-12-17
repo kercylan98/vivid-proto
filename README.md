@@ -1,36 +1,21 @@
+# vivid-proto
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/kercylan98/vivid-proto.svg)](https://pkg.go.dev/github.com/kercylan98/vivid-proto)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Go Version](https://img.shields.io/badge/Go-1.25.1+-00ADD8?style=flat&logo=go)](https://golang.org)
 
-**vivid-proto** 为 [Vivid](https://github.com/kercylan98/vivid) Actor 库提供基于 **Protocol Buffers** 的远程消息编解码器（Codec），用于 Remoting 跨节点通信时的消息序列化与反序列化。
+`vivid-proto` 为 [Vivid](https://github.com/kercylan98/vivid) Remoting 提供 Protocol Buffers 消息体编解码器。它实现当前 `vivid.Codec` 的 Reader/Writer 接口；Vivid 负责帧和外层消息路由，本库负责区分 Proto 类型并编码其载荷。
 
-## 特性
-
-- **实现 vivid.Codec 接口**：可直接作为 `WithActorSystemCodec` 传入，与 Vivid Remoting 无缝集成
-- **类型名 + 载荷**：通过包装消息（类型全名 + 二进制载荷）支持多 Proto 消息类型，无需为每种消息单独注册
-- **依赖精简**：仅依赖 `github.com/kercylan98/vivid` 与 `google.golang.org/protobuf`
-
-## 系统要求与安装
-
-- **Go**：1.25.1+
-- **安装**：
+## 安装
 
 ```bash
 go get github.com/kercylan98/vivid-proto
 ```
 
-## 使用方式
+## 使用
 
-1. 在业务中定义 `.proto` 并生成 Go 代码（需在运行时被 `protoregistry.GlobalTypes` 注册，通常由 `protoc` 生成代码中的 `init` 完成）。
-2. 创建 Codec 并传给 Vivid 的 ActorSystem：
+业务 `.proto` 生成的 Go 类型需注册到 `protoregistry.GlobalTypes`（标准生成代码会在 `init` 时完成注册）。创建系统时注入 Codec：
 
 ```go
-import (
-    "github.com/kercylan98/vivid"
-    "github.com/kercylan98/vivid-proto/pkg/codec"
-    "github.com/kercylan98/vivid/pkg/bootstrap"
-)
-
 c := codec.New()
 system := bootstrap.NewActorSystem(
     vivid.WithActorSystemRemoting("0.0.0.0:8080"),
@@ -38,13 +23,24 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-跨节点传递的消息须为 `proto.Message`；本地可继续使用任意类型，仅经 Remoting 发送的消息会经此 Codec 编解码。完整示例见 [example](example/)。
+经 Remoting 发送的业务消息须实现 `proto.Message`。未经过网络的本地 Actor 消息不受此限制。可使用 `codec.NewWithRegistry` 提供独立的 `*protoregistry.Types`，避免依赖全局注册表；需确保所有会接收相关消息的节点都注册了对应类型。
 
-## 与 Vivid 的关系
+## 线缆消息体
 
-- **vivid**：[高性能、类型安全的 Go Actor 模型库](https://github.com/kercylan98/vivid)，提供 Actor 系统、Remoting、监督策略等。
-- **vivid-proto**：为 Vivid 提供可选的 Proto Codec 实现，用于 Remoting 消息序列化。未使用 Remoting 或采用其他 Codec/RegisterCustomMessage 时无需本库。
+本 Codec 向 Vivid Writer 依次写入 Proto 完整类型名和 Proto 二进制载荷，两者都使用 Vivid 的 uint32 长度前缀。它不再维护独立的 protobuf wrapper schema。消息类型未知、载荷损坏或非 Proto 消息均返回可定位的错误。
+
+这只定义消息体；Vivid 的 Remoting 仍负责连接、帧和信封。所有节点应运行可互相理解的消息定义，本库不提供跨应用版本的兼容保证。
+
+## 示例
+
+运行 `go run ./example` 可查看双 ActorSystem 的跨节点 Ask 往返示例。
+
+## 依赖
+
+- Go 1.27+
+- `github.com/kercylan98/vivid`
+- `google.golang.org/protobuf`
 
 ## 许可证
 
-[MIT](LICENSE)
+MIT，见 [LICENSE](LICENSE)。
