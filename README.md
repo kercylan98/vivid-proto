@@ -8,7 +8,7 @@
 ## 安装
 
 ```bash
-go get github.com/kercylan98/vivid-proto
+go get github.com/kercylan98/vivid-proto@dev
 ```
 
 ## 使用
@@ -31,9 +31,15 @@ system := bootstrap.NewActorSystem(
 
 这只定义消息体；Vivid 的 Remoting 仍负责连接、帧和信封。所有节点应运行可互相理解的消息定义，本库不提供跨应用版本的兼容保证。
 
+类型名与载荷计入 Vivid Reader 的累计解码预算。protobuf 解析最多嵌套 64 层，其内部对象分配不由 Reader 完整计量；部署时仍需结合帧大小、可信网络及业务消息设计控制资源。
+
+支持 `Async().Request`、`Async().Task` 续接和 `DeferredReply` 的 Proto 回复。取消或超时只结束等待，不撤销已发出的业务，Codec 不自动重试请求。
+
 ## 示例
 
 运行 `go run ./example` 可查看双 ActorSystem 的跨节点 Ask 往返示例。
+
+`go test ./...` 覆盖 Reader/Writer、独立注册表、坏输入、预算、并发使用及真实 TCP 的异步续接与延迟回复。`go vet ./...` 检查示例与包接口；CI 在 Linux 额外运行 race。
 
 ## 依赖
 

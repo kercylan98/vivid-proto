@@ -91,7 +91,8 @@ func (c *Codec) Decode(reader *vivid.Reader) (any, error) {
 		return nil, fmt.Errorf("vivid-proto: resolve message type %q: %w", name, err)
 	}
 	message := messageType.New().Interface()
-	if err := (proto.UnmarshalOptions{Resolver: c.registry}).Unmarshal(payload, message); err != nil {
+	// protobuf 内部嵌套分配不由 Reader 完整计量，单独限制递归解析深度。
+	if err := (proto.UnmarshalOptions{Resolver: c.registry, RecursionLimit: 64}).Unmarshal(payload, message); err != nil {
 		return nil, fmt.Errorf("vivid-proto: unmarshal %s: %w", name, err)
 	}
 	return message, nil
